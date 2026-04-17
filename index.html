@@ -304,6 +304,32 @@ const themes = {
 };
 let currentTheme = 'vanilla';
 
+// Conservative HTML sanitizer for the shared document. Removes <script>,
+// <iframe>/<object>/<embed>, inline on* event handlers, and javascript:
+// URLs. Keeps normal rich-text formatting the editor produces.
+function sanitizeDocument(html){
+  const tpl = document.createElement('template');
+  tpl.innerHTML = html;
+  const walker = document.createTreeWalker(tpl.content, NodeFilter.SHOW_ELEMENT, null, false);
+  const toRemove = [];
+  const blockedTags = new Set(['SCRIPT','IFRAME','OBJECT','EMBED','LINK','META','STYLE','BASE']);
+  let n;
+  while ((n = walker.nextNode())) {
+    if (blockedTags.has(n.tagName)) { toRemove.push(n); continue; }
+    for (const attr of Array.from(n.attributes)) {
+      const name = attr.name.toLowerCase();
+      const val = (attr.value || '').trim();
+      if (name.startsWith('on')) { n.removeAttribute(attr.name); continue; }
+      if ((name === 'href' || name === 'src' || name === 'xlink:href') &&
+          /^\s*javascript:/i.test(val)) {
+        n.removeAttribute(attr.name);
+      }
+    }
+  }
+  toRemove.forEach(el => el.parentNode && el.parentNode.removeChild(el));
+  return tpl.innerHTML;
+}
+
 function setTheme(themeKey){
   currentTheme = themeKey;
   const theme = themes[themeKey];
@@ -437,14 +463,17 @@ function connectWebSocket(){
       const msg = JSON.parse(evt.data);
       if(msg.type === 'init'){
         isUpdating = true;
-        document.getElementById('editor').innerHTML = msg.content;
+        // The document is a rich-text editor so content is authored HTML.
+        // Treat it as untrusted and neutralize <script> / event-handler
+        // injection before rendering.
+        document.getElementById('editor').innerHTML = sanitizeDocument(msg.content || '');
         myColor = msg.color;
         isUpdating = false;
         updateStats();
         updateTableOfContents();
       }else if(msg.type === 'update'){
         isUpdating = true;
-        document.getElementById('editor').innerHTML = msg.content;
+        document.getElementById('editor').innerHTML = sanitizeDocument(msg.content || '');
         isUpdating = false;
         updateStats();
         updateTableOfContents();
@@ -608,6 +637,10 @@ function updateSelection(msg){
   }
 }
 
+function isValidColor(c){
+  return typeof c === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(c);
+}
+
 function updateUserList(list){
   users = list;
   const ul = document.getElementById('userList');
@@ -615,7 +648,13 @@ function updateUserList(list){
   list.forEach(u => {
     const li = document.createElement('li');
     li.className = 'user-item';
-    li.innerHTML = `<div class="user-color" style="background-color:${u.color}"></div><span>${u.username}${u.username === username ? ' (you)' : ''}</span>`;
+    const dot = document.createElement('div');
+    dot.className = 'user-color';
+    if (isValidColor(u.color)) dot.style.backgroundColor = u.color;
+    const span = document.createElement('span');
+    span.textContent = (u.username || '') + (u.username === username ? ' (you)' : '');
+    li.appendChild(dot);
+    li.appendChild(span);
     ul.appendChild(li);
   });
 }
@@ -631,7 +670,25 @@ function receiveChat(msg){
   const div = document.createElement('div');
   div.className = 'chat-message';
   const time = new Date().toLocaleTimeString('en-US', {hour: '2-digit', minute: '2-digit'});
-  div.innerHTML = `<span class="user" style="color:${msg.color}">${msg.username}</span><span>${msg.message}</span><span class="time">${time}</span>`;
+
+  // Build DOM nodes with textContent so that chat messages and usernames
+  // are always rendered as literal text and can never execute as HTML.
+  const userSpan = document.createElement('span');
+  userSpan.className = 'user';
+  if (isValidColor(msg.color)) userSpan.style.color = msg.color;
+  userSpan.textContent = msg.username || '';
+
+  const bodySpan = document.createElement('span');
+  bodySpan.textContent = msg.message || '';
+
+  const timeSpan = document.createElement('span');
+  timeSpan.className = 'time';
+  timeSpan.textContent = time;
+
+  div.appendChild(userSpan);
+  div.appendChild(bodySpan);
+  div.appendChild(timeSpan);
+
   const container = document.getElementById('chatMessages');
   container.appendChild(div);
   container.scrollTop = container.scrollHeight;
